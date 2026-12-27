@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -59,6 +62,7 @@ fun MirrorScreen(viewModel: MainViewModel) {
     val screenOff by viewModel.screenOff.collectAsStateWithLifecycle()
     val connected = connection as? MainViewModel.ConnectionState.Connected
     var dialog by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf("") }
     var filePath by remember { mutableStateOf("/sdcard/Download/") }
     var pendingPullPath by remember { mutableStateOf<String?>(null) }
@@ -206,7 +210,10 @@ fun MirrorScreen(viewModel: MainViewModel) {
                 }
             }
 
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            Surface(
+                modifier = Modifier.navigationBarsPadding(),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -219,16 +226,70 @@ fun MirrorScreen(viewModel: MainViewModel) {
                     ControlButton("Home") { viewModel.sendKey(ControlMessages.KEYCODE_HOME) }
                     ControlButton("Recents") { viewModel.sendKey(ControlMessages.KEYCODE_APP_SWITCH) }
                     ControlButton("Power") { viewModel.sendKey(ControlMessages.KEYCODE_POWER) }
-                    ControlButton("Vol-") { viewModel.sendKey(ControlMessages.KEYCODE_VOLUME_DOWN) }
-                    ControlButton("Vol+") { viewModel.sendKey(ControlMessages.KEYCODE_VOLUME_UP) }
-                    ControlButton("Rotate") { viewModel.rotateDevice() }
-                    ControlButton(if (screenOff) "Screen on" else "Screen off") {
-                        viewModel.toggleScreenOff()
+                    Box {
+                        ControlButton("More") { menuOpen = true }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Volume down") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.sendKey(ControlMessages.KEYCODE_VOLUME_DOWN)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Volume up") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.sendKey(ControlMessages.KEYCODE_VOLUME_UP)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rotate") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.rotateDevice()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (screenOff) "Screen on" else "Screen off") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.toggleScreenOff()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Send text") },
+                                onClick = {
+                                    menuOpen = false
+                                    dialog = "text"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Backup file") },
+                                onClick = {
+                                    menuOpen = false
+                                    dialog = "file"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Use Wi-Fi") },
+                                onClick = {
+                                    menuOpen = false
+                                    dialog = "enable_wireless"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Disable Wi-Fi") },
+                                onClick = {
+                                    menuOpen = false
+                                    dialog = "disable_wireless"
+                                },
+                            )
+                        }
                     }
-                    ControlButton("Text") { dialog = "text" }
-                    ControlButton("Files") { dialog = "file" }
-                    ControlButton("Use Wi-Fi") { dialog = "enable_wireless" }
-                    ControlButton("Disable Wi-Fi") { dialog = "disable_wireless" }
                 }
             }
         }
