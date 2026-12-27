@@ -85,7 +85,9 @@ fun MirrorScreen(viewModel: MainViewModel) {
         }
     }
     val enableWireless = {
-        val granted = Build.VERSION.SDK_INT < 36 ||
+        // Local network protection and its runtime permission only exist on
+        // API 37 (Android 17) and newer.
+        val granted = Build.VERSION.SDK_INT < 37 ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) {

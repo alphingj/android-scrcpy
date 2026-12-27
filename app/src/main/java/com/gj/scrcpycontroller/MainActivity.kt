@@ -9,21 +9,32 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,16 +51,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gj.scrcpycontroller.net.DiscoveredEndpoint
 import com.gj.scrcpycontroller.net.SavedDevice
+import com.gj.scrcpycontroller.ui.QrCodeEncoder
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,7 +94,7 @@ private fun rememberLocalNetworkGate(viewModel: MainViewModel): (() -> Unit) -> 
         if (granted) {
             action?.invoke()
         } else {
-            viewModel.showNotice("Local network permission is required to connect over Wi-Fi or scan the network.")
+            viewModel.showNotice("Local network permission is required to pair and connect over Wi-Fi.")
         }
     }
     return { action ->
@@ -107,6 +124,7 @@ private fun ControllerScreen(viewModel: MainViewModel) {
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val discovery by viewModel.discovery.collectAsStateWithLifecycle()
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
+    val qrPairing by viewModel.qrPairing.collectAsStateWithLifecycle()
     val runWithLocalNetwork = rememberLocalNetworkGate(viewModel)
 
     Surface(modifier = Modifier.fillMaxSize()) {
@@ -114,13 +132,15 @@ private fun ControllerScreen(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Scrcpy Controller", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Connect the target phone with a USB OTG cable. USB debugging must be enabled.",
+                "Connect the target phone over USB OTG or Wi-Fi. USB debugging must be enabled.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -167,6 +187,7 @@ private fun ControllerScreen(viewModel: MainViewModel) {
             PairingCard(
                 lastHost = lastHost,
                 pairing = pairing,
+                qrPairing = qrPairing,
                 viewModel = viewModel,
                 runWithLocalNetwork = runWithLocalNetwork,
             )
@@ -320,6 +341,7 @@ private fun WirelessCard(
 private fun PairingCard(
     lastHost: String,
     pairing: Boolean,
+    qrPairing: MainViewModel.QrPairingState,
     viewModel: MainViewModel,
     runWithLocalNetwork: (() -> Unit) -> Unit,
 ) {
@@ -329,16 +351,158 @@ private fun PairingCard(
     LaunchedEffect(lastHost) {
         if (host.isBlank() && lastHost.isNotBlank()) host = lastHost
     }
+    val qrBusy = qrPairing is MainViewModel.QrPairingState.Waiting ||
+        qrPairing is MainViewModel.QrPairingState.Pairing
+    // Keep the QR code visible while the target scans it.
+    val view = LocalView.current
+    DisposableEffect(qrBusy) {
+        view.keepScreenOn = qrBusy
+        onDispose { view.keepScreenOn = false }
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Wireless debugging pairing (Android 11+ target)", style = MaterialTheme.typography.titleMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Wireless debugging pairing", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Android 11+ target. Keep both phones on the same Wi-Fi network or hotspot.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Text("Pair by QR code", style = MaterialTheme.typography.titleSmall)
             Text(
-                "On the target, open Wireless debugging > Pair device with pairing code. Enter the IP, " +
-                    "the pairing port (not the connect port), and the 6-digit code. After pairing, close " +
-                    "that dialog and connect using the Wireless debugging port or Scan network.",
+                "On the target, open Wireless debugging > Pair device with QR code, then point " +
+                    "its camera at this code.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when (qrPairing) {
+                MainViewModel.QrPairingState.Idle -> {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !pairing,
+                        onClick = { runWithLocalNetwork { viewModel.startQrPairing() } },
+                    ) {
+                        Text("Show pairing QR code")
+                    }
+                }
+                is MainViewModel.QrPairingState.Waiting -> {
+                    QrPairingImage(payload = qrPairing.offer.payload)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            "Waiting for the target to scan this code...",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !pairing,
+                            onClick = { runWithLocalNetwork { viewModel.startQrPairing() } },
+                        ) {
+                            Text("New code")
+                        }
+                        TextButton(onClick = { viewModel.cancelQrPairing() }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+                is MainViewModel.QrPairingState.Pairing -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            "Target found at ${qrPairing.host}:${qrPairing.port}. Pairing...",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    TextButton(
+                        modifier = Modifier.align(Alignment.End),
+                        onClick = { viewModel.cancelQrPairing() },
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+                is MainViewModel.QrPairingState.Paired -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            qrPairing.message,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    TextButton(
+                        modifier = Modifier.align(Alignment.End),
+                        onClick = { viewModel.cancelQrPairing() },
+                    ) {
+                        Text("Done")
+                    }
+                }
+                is MainViewModel.QrPairingState.Failed -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Text(
+                            qrPairing.message,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            enabled = !pairing,
+                            onClick = { runWithLocalNetwork { viewModel.startQrPairing() } },
+                        ) {
+                            Text("Show new QR code")
+                        }
+                        TextButton(onClick = { viewModel.cancelQrPairing() }) {
+                            Text("Close")
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text("Pair with code instead", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "On the target, open Pair device with pairing code. Enter its IP address, pairing " +
+                    "port, and 6-digit code.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -349,6 +513,7 @@ private fun PairingCard(
                     onValueChange = { host = it.trim() },
                     label = { Text("IP or host") },
                     singleLine = true,
+                    enabled = !qrBusy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 )
                 OutlinedTextField(
@@ -357,6 +522,7 @@ private fun PairingCard(
                     onValueChange = { port = it.filter { ch -> ch.isDigit() }.take(5) },
                     label = { Text("Pair port") },
                     singleLine = true,
+                    enabled = !qrBusy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
             }
@@ -366,17 +532,47 @@ private fun PairingCard(
                 onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
                 label = { Text("6-digit pairing code") },
                 singleLine = true,
+                enabled = !qrBusy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             Button(
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !pairing && host.isNotBlank() &&
+                enabled = !pairing && !qrBusy && host.isNotBlank() &&
                     port.toIntOrNull() in 1..65535 && code.length == 6,
                 onClick = { runWithLocalNetwork { viewModel.pairDevice(host, port, code) } },
             ) {
-                Text(if (pairing) "Pairing..." else "Pair device")
+                Text(if (pairing) "Pairing..." else "Pair with code")
             }
         }
+    }
+}
+
+@Composable
+private fun QrPairingImage(payload: String) {
+    val bitmap = remember(payload) { QrCodeEncoder.encode(payload) }
+    if (bitmap == null) {
+        Text(
+            "Could not render the QR code. Tap New code to try again.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Pairing QR code. On the target, open Wireless debugging and tap Pair device with QR code.",
+            modifier = Modifier
+                .fillMaxWidth(0.78f)
+                .aspectRatio(1f)
+                .background(Color.White, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.None,
+        )
     }
 }
 

@@ -26,6 +26,9 @@ import com.gj.scrcpycontroller.net.DeviceStore
 import com.gj.scrcpycontroller.net.DiscoveredEndpoint
 import com.gj.scrcpycontroller.net.LanScanner
 import com.gj.scrcpycontroller.net.MdnsDiscovery
+import com.gj.scrcpycontroller.net.QrPairingDiscovery
+import com.gj.scrcpycontroller.net.QrPairingOffer
+import com.gj.scrcpycontroller.net.QrPairingOfferFactory
 import com.gj.scrcpycontroller.net.SavedDevice
 import com.gj.scrcpycontroller.net.TcpTransport
 import com.gj.scrcpycontroller.net.WirelessCommands
@@ -95,6 +98,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairing = MutableStateFlow(false)
     val pairing: StateFlow<Boolean> = _pairing.asStateFlow()
 
+    private val _qrPairing = MutableStateFlow<QrPairingState>(QrPairingState.Idle)
+    val qrPairing: StateFlow<QrPairingState> = _qrPairing.asStateFlow()
+
     private val sessionLock = Any()
     private val connectionGeneration = AtomicLong(0)
 
@@ -127,6 +133,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentPort: Int? = null
     private var mdnsDiscovery: MdnsDiscovery? = null
     private var discoveryJob: Job? = null
+
+    private var qrDiscovery: QrPairingDiscovery? = null
+    private var qrTimeoutJob: Job? = null
+    private var qrPairJob: Job? = null
+    private var qrGeneration = 0L
 
     @Volatile
     private var currentSurface: Surface? = null
@@ -247,6 +258,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pairDevice(hostInput: String, portInput: String, codeInput: String) {
         if (_pairing.value) return
+        if (qrBusy()) {
+            _notice.value = "Cancel the QR pairing attempt before pairing with a code."
+            return
+        }
         val host = hostInput.trim().removePrefix("[").removeSuffix("]")
         if (host.isBlank()) {
             _notice.value = "Enter the target IP address or hostname."
@@ -268,6 +283,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _pairing.value = false
             }
         }
+    }
+
+    fun startQrPairing() {
+        if (_pairing.value) {
+            _notice.value = "Finish the current pairing attempt first."
+            return
+        }
+        stopQrPairingWork()
+        val generation = ++qrGeneration
+        val offer = QrPairingOfferFactory.create()
+        _notice.value = null
+        _qrPairing.value = QrPairingState.Waiting(offer)
+        val discovery = QrPairingDiscovery(
+            context = getApplication(),
+            expectedServiceName = offer.serviceName,
+            onFound = { endpoint -> onQrTargetFound(generation, offer, endpoint) },
+            onError = { message -> onQrDiscoveryError(generation, message) },
+        )
+        qrDiscovery = discovery
+        discovery.start()
+        qrTimeoutJob = viewModelScope.launch {
+            delay(QR_PAIRING_TIMEOUT_MS)
+            if (generation == qrGeneration && _qrPairing.value is QrPairingState.Waiting) {
+                qrDiscovery?.stop()
+                qrDiscovery = null
+                qrTimeoutJob = null
+                _qrPairing.value = QrPairingState.Failed(
+                    "No target joined within 2 minutes. Show a new QR code and scan it again.",
+                )
+            }
+        }
+    }
+
+    fun cancelQrPairing() {
+        qrGeneration++
+        stopQrPairingWork()
+        _qrPairing.value = QrPairingState.Idle
+    }
+
+    private fun qrBusy(): Boolean {
+        val state = _qrPairing.value
+        return state is QrPairingState.Waiting || state is QrPairingState.Pairing
+    }
+
+    private fun stopQrPairingWork() {
+        qrDiscovery?.stop()
+        qrDiscovery = null
+        qrTimeoutJob?.cancel()
+        qrTimeoutJob = null
+        qrPairJob?.cancel()
+        qrPairJob = null
+    }
+
+    private fun onQrTargetFound(
+        generation: Long,
+        offer: QrPairingOffer,
+        endpoint: DiscoveredEndpoint,
+    ) {
+        if (generation != qrGeneration || _qrPairing.value !is QrPairingState.Waiting) return
+        qrDiscovery?.stop()
+        qrDiscovery = null
+        qrTimeoutJob?.cancel()
+        qrTimeoutJob = null
+        _qrPairing.value = QrPairingState.Pairing(offer, endpoint.host, endpoint.port)
+        qrPairJob = viewModelScope.launch {
+            try {
+                val key = withContext(Dispatchers.IO) { keyStore.getOrCreateKey() }
+                if (generation != qrGeneration) return@launch
+                val message = AdbPairing.pairWithQrCode(
+                    hostInput = endpoint.host,
+                    port = endpoint.port,
+                    password = offer.password,
+                    key = key,
+                )
+                if (generation != qrGeneration) return@launch
+                _lastHost.value = endpoint.host
+                _qrPairing.value = QrPairingState.Paired(
+                    host = endpoint.host,
+                    port = endpoint.port,
+                    message = message,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (generation == qrGeneration) {
+                    _qrPairing.value = QrPairingState.Failed(
+                        "Pairing failed: ${errorMessage(t)}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun onQrDiscoveryError(generation: Long, message: String) {
+        if (generation != qrGeneration || _qrPairing.value !is QrPairingState.Waiting) return
+        qrDiscovery?.stop()
+        qrDiscovery = null
+        qrTimeoutJob?.cancel()
+        qrTimeoutJob = null
+        _qrPairing.value = QrPairingState.Failed(message)
     }
 
     fun dismissNotice() {
@@ -1056,6 +1171,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         discoveryJob?.cancel()
         mdnsDiscovery?.stop()
         mdnsDiscovery = null
+        qrGeneration++
+        stopQrPairingWork()
         val stopJob: Job?
         val oldConnection: AdbConnection?
         val oldScope: CoroutineScope?
@@ -1095,6 +1212,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val localAddresses: List<String> = emptyList(),
     )
 
+    sealed interface QrPairingState {
+        data object Idle : QrPairingState
+        data class Waiting(val offer: QrPairingOffer) : QrPairingState
+        data class Pairing(
+            val offer: QrPairingOffer,
+            val host: String,
+            val port: Int,
+        ) : QrPairingState
+        data class Paired(
+            val host: String,
+            val port: Int,
+            val message: String,
+        ) : QrPairingState
+        data class Failed(val message: String) : QrPairingState
+    }
+
     sealed interface ConnectionState {
         data object Idle : ConnectionState
         data object RequestingPermission : ConnectionState
@@ -1122,6 +1255,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.gj.scrcpycontroller.USB_PERMISSION"
+        private const val QR_PAIRING_TIMEOUT_MS = 120_000L
     }
 }
 
