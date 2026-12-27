@@ -3,6 +3,8 @@ package com.gj.scrcpycontroller
 import android.app.Application
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -37,6 +39,7 @@ import com.gj.scrcpycontroller.net.SavedDevice
 import com.gj.scrcpycontroller.net.TcpTransport
 import com.gj.scrcpycontroller.net.WirelessCommands
 import com.gj.scrcpycontroller.scrcpy.AudioPlayer
+import com.gj.scrcpycontroller.scrcpy.ClipboardSyncGuard
 import com.gj.scrcpycontroller.scrcpy.ControlMessages
 import com.gj.scrcpycontroller.scrcpy.Diagnostics
 import com.gj.scrcpycontroller.scrcpy.DiagnosticsMath
@@ -72,6 +75,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val usbManager = application.getSystemService(Context.USB_SERVICE) as UsbManager
     private val keyStore = AdbKeyStore(application)
     private val deviceStore = DeviceStore(application)
+    private val clipboardManager = application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val clipboardGuard = ClipboardSyncGuard()
+    private val clipboardSequence = AtomicLong(0)
+    private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        onLocalClipboardChanged()
+    }
 
     private val _devices = MutableStateFlow<List<UsbDevice>>(emptyList())
     val devices: StateFlow<List<UsbDevice>> = _devices.asStateFlow()
@@ -161,6 +170,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var currentSurface: Surface? = null
 
+    private fun primaryClipText(): String? {
+        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return null
+        if (clip.itemCount == 0) return null
+        val text = runCatching {
+            clip.getItemAt(0).coerceToText(getApplication()).toString()
+        }.getOrNull()
+        return text?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun onLocalClipboardChanged() {
+        val text = primaryClipText() ?: return
+        if (!clipboardGuard.shouldSendLocal(text)) return
+        if (_connectionState.value !is ConnectionState.Connected) return
+        if (_mirrorState.value !is MirrorState.Streaming) return
+        val sequence = clipboardSequence.incrementAndGet()
+        enqueueControl(ControlMessages.setClipboard(sequence, text, paste = false))
+    }
+
+    private fun applyTargetClipboard(text: String) {
+        if (text.isEmpty()) return
+        if (primaryClipText() == text) return
+        clipboardGuard.onTargetApplied(text)
+        runCatching {
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("scrcpy", text))
+        }
+    }
+
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -225,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        runCatching { clipboardManager.addPrimaryClipChangedListener(primaryClipListener) }
     }
 
     fun refreshDevices() {
@@ -1173,7 +1210,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            override fun onClipboard(text: String) = Unit
+            override fun onClipboard(text: String) {
+                if (session !== newSession) return
+                viewModelScope.launch {
+                    if (session !== newSession) return@launch
+                    applyTargetClipboard(text)
+                }
+            }
+
+            override fun onClipboardAck(sequence: Long) = Unit
 
             override fun onSessionEnded(error: Throwable?) {
                 viewModelScope.launch {
@@ -1363,6 +1408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         runCatching { getApplication<Application>().unregisterReceiver(usbReceiver) }
+        runCatching { clipboardManager.removePrimaryClipChangedListener(primaryClipListener) }
         discoveryJob?.cancel()
         mdnsDiscovery?.stop()
         mdnsDiscovery = null

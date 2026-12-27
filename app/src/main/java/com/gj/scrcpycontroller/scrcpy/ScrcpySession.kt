@@ -42,6 +42,7 @@ class ScrcpySession(
         fun onAudioPacket(pcm: ByteArray)
         fun onAudioDisabled()
         fun onClipboard(text: String)
+        fun onClipboardAck(sequence: Long) {}
         fun onSessionEnded(error: Throwable?)
     }
 
@@ -385,7 +386,8 @@ class ScrcpySession(
                         listener.onClipboard(text)
                     }
                     DeviceMessageCodec.TYPE_ACK_CLIPBOARD -> {
-                        stream.readExact(8)
+                        val sequence = ByteBuffer.wrap(stream.readExact(8)).long
+                        listener.onClipboardAck(sequence)
                     }
                     DeviceMessageCodec.TYPE_UHID_OUTPUT -> {
                         val header = stream.readExact(4)

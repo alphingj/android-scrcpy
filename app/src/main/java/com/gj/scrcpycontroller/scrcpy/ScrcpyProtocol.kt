@@ -72,6 +72,7 @@ object ScrcpyProtocol {
             "send_frame_meta=true",
             "send_stream_meta=true",
             "stay_awake=${config.stayAwake}",
+            "clipboard_autosync=true",
         )
         if (config.audio) {
             args += "audio_codec=raw"

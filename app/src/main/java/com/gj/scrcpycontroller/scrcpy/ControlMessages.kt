@@ -37,6 +37,7 @@ object ControlMessages {
     const val KEYCODE_SLEEP = 223
 
     const val INJECT_TEXT_MAX_LENGTH = 300
+    const val CLIPBOARD_TEXT_MAX_LENGTH = 256 * 1024 - 14
 
     fun injectKeycode(
         action: Int,
@@ -146,7 +147,7 @@ object ControlMessages {
     }
 
     fun setClipboard(sequence: Long, text: String, paste: Boolean): ByteArray {
-        val bytes = text.toByteArray(Charsets.UTF_8)
+        val bytes = truncateUtf8(text, CLIPBOARD_TEXT_MAX_LENGTH)
         val buffer = ByteBuffer.allocate(1 + 8 + 1 + 4 + bytes.size)
         buffer.put(TYPE_SET_CLIPBOARD.toByte())
         buffer.putLong(sequence)
