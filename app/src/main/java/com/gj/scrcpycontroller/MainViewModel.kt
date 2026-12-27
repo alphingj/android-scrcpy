@@ -25,11 +25,13 @@ import com.gj.scrcpycontroller.net.AdbPairing
 import com.gj.scrcpycontroller.net.DeviceStore
 import com.gj.scrcpycontroller.net.DiscoveredEndpoint
 import com.gj.scrcpycontroller.net.LanScanner
+import com.gj.scrcpycontroller.net.LastUsbTarget
 import com.gj.scrcpycontroller.net.MdnsDiscovery
 import com.gj.scrcpycontroller.net.PostPairingDiscovery
 import com.gj.scrcpycontroller.net.QrPairingDiscovery
 import com.gj.scrcpycontroller.net.QrPairingOffer
 import com.gj.scrcpycontroller.net.QrPairingOfferFactory
+import com.gj.scrcpycontroller.net.ReconnectPolicy
 import com.gj.scrcpycontroller.net.SavedDevice
 import com.gj.scrcpycontroller.net.TcpTransport
 import com.gj.scrcpycontroller.net.WirelessCommands
@@ -55,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -132,6 +135,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var serverBytes: ByteArray? = null
     private var currentHost: String? = null
     private var currentPort: Int? = null
+    private var lastUsbTarget: LastUsbTarget? = null
+    private var reconnectJob: Job? = null
     private var mdnsDiscovery: MdnsDiscovery? = null
     private var discoveryJob: Job? = null
 
@@ -164,9 +169,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                UsbManager.ACTION_USB_DEVICE_ATTACHED,
-                UsbManager.ACTION_USB_DEVICE_DETACHED,
-                -> refreshDevices()
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    refreshDevices()
+                    val device = IntentCompat.getParcelableExtra(
+                        intent,
+                        UsbManager.EXTRA_DEVICE,
+                        UsbDevice::class.java,
+                    )
+                    reconnectUsbOnAttach(device)
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> refreshDevices()
             }
         }
     }
@@ -183,6 +195,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _lastPort.value = endpoint.port.toString()
                 }
             }
+        }
+        viewModelScope.launch {
+            deviceStore.lastUsbTarget.collect { lastUsbTarget = it }
         }
         viewModelScope.launch {
             val addresses = LanScanner.localIpv4Addresses()
@@ -570,7 +585,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return WirelessCommands.parseTargetIpv4(output)
     }
 
-    private fun connectTcpInternal(host: String, port: Int, savedName: String?) {
+    private fun connectTcpInternal(
+        host: String,
+        port: Int,
+        savedName: String?,
+        isReconnect: Boolean = false,
+    ) {
+        if (!isReconnect) cancelReconnect()
         val label = savedName?.takeIf { it.isNotBlank() } ?: "$host:$port"
         connect(
             transportLabel = "Wi-Fi $host:$port",
@@ -578,6 +599,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tcpPort = port,
             openTransport = { key -> TcpTransport.connect(host, port, key) },
         )
+    }
+
+    private fun cancelReconnect() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
+
+    /** Retries a dropped TCP connection at the same endpoint with bounded backoff. */
+    private fun scheduleReconnect(host: String, port: Int) {
+        cancelReconnect()
+        reconnectJob = viewModelScope.launch {
+            for (attempt in 1..ReconnectPolicy.maxAttempts) {
+                val delayMs = ReconnectPolicy.delayBefore(attempt) ?: break
+                delay(delayMs)
+                if (!reconnectStillValid(host, port)) return@launch
+                connectTcpInternal(host, port, null, isReconnect = true)
+                val outcome = withTimeoutOrNull(RECONNECT_ATTEMPT_TIMEOUT_MS) {
+                    _connectionState.first {
+                        it is ConnectionState.Connected ||
+                            it is ConnectionState.Error ||
+                            it is ConnectionState.Idle ||
+                            it is ConnectionState.WaitingForAuthorization ||
+                            it is ConnectionState.RequestingPermission
+                    }
+                }
+                when (outcome) {
+                    is ConnectionState.Error -> Unit
+                    else -> return@launch
+                }
+            }
+        }
+    }
+
+    private fun reconnectStillValid(host: String, port: Int): Boolean {
+        if (intentionalClose) return false
+        val state = _connectionState.value
+        if (state !is ConnectionState.Error) return false
+        return currentHost == host && currentPort == port
+    }
+
+    private fun reconnectUsbOnAttach(device: UsbDevice?) {
+        if (device == null || !UsbAdb.isAdbDevice(device)) return
+        val target = lastUsbTarget ?: return
+        if (device.vendorId != target.vendorId || device.productId != target.productId) return
+        if (!usbManager.hasPermission(device)) return
+        val state = _connectionState.value
+        val busy = state is ConnectionState.Connected ||
+            state is ConnectionState.Connecting ||
+            state is ConnectionState.WaitingForAuthorization ||
+            state is ConnectionState.RequestingPermission
+        if (busy) return
+        startUsbConnection(device)
     }
 
     fun onSurfaceAvailable(surface: Surface?) {
@@ -706,6 +779,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
+        cancelReconnect()
         val stopJob: Job?
         val oldConnection: AdbConnection?
         val oldScope: CoroutineScope?
@@ -732,6 +806,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startUsbConnection(device: UsbDevice) {
+        cancelReconnect()
+        viewModelScope.launch {
+            deviceStore.saveLastUsbTarget(device.vendorId, device.productId)
+        }
         val label = listOfNotNull(device.manufacturerName, device.productName)
             .joinToString(" ")
             .ifBlank { "USB device" }
@@ -812,13 +890,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             AdbConnectionState.Disconnected -> {
                                 if (!intentionalClose && _connectionState.value is ConnectionState.Connected) {
                                     stopCurrentSession(conn, generation)
+                                    var retryHost: String? = null
+                                    var retryPort: Int? = null
                                     synchronized(sessionLock) {
                                         if (connectionGeneration.get() == generation && !intentionalClose) {
                                             _mirrorState.value = MirrorState.Idle
                                             _connectionState.value = ConnectionState.Error(
-                                                "Target disconnected. Reconnect when ready.",
+                                                "Target disconnected. Reconnecting...",
                                             )
+                                            retryHost = currentHost
+                                            retryPort = currentPort
                                         }
+                                    }
+                                    val host = retryHost
+                                    val port = retryPort
+                                    if (host != null && port != null) {
+                                        scheduleReconnect(host, port)
                                     }
                                 }
                             }
@@ -1297,6 +1384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val ACTION_USB_PERMISSION = "com.gj.scrcpycontroller.USB_PERMISSION"
         private const val QR_PAIRING_TIMEOUT_MS = 120_000L
         private const val POST_PAIRING_CONNECT_TIMEOUT_MS = 10_000L
+        private const val RECONNECT_ATTEMPT_TIMEOUT_MS = 25_000L
     }
 }
 
