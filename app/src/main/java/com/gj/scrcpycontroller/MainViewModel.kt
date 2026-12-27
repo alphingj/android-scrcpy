@@ -26,6 +26,7 @@ import com.gj.scrcpycontroller.net.DeviceStore
 import com.gj.scrcpycontroller.net.DiscoveredEndpoint
 import com.gj.scrcpycontroller.net.LanScanner
 import com.gj.scrcpycontroller.net.MdnsDiscovery
+import com.gj.scrcpycontroller.net.PostPairingDiscovery
 import com.gj.scrcpycontroller.net.QrPairingDiscovery
 import com.gj.scrcpycontroller.net.QrPairingOffer
 import com.gj.scrcpycontroller.net.QrPairingOfferFactory
@@ -137,6 +138,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var qrDiscovery: QrPairingDiscovery? = null
     private var qrTimeoutJob: Job? = null
     private var qrPairJob: Job? = null
+    private var postPairingDiscovery: PostPairingDiscovery? = null
+    private var postPairingTimeoutJob: Job? = null
     private var qrGeneration = 0L
 
     @Volatile
@@ -334,6 +337,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         qrTimeoutJob = null
         qrPairJob?.cancel()
         qrPairJob = null
+        postPairingDiscovery?.stop()
+        postPairingDiscovery = null
+        postPairingTimeoutJob?.cancel()
+        postPairingTimeoutJob = null
+    }
+
+    private fun startPostPairingConnect(generation: Long, host: String) {
+        postPairingDiscovery?.stop()
+        postPairingTimeoutJob?.cancel()
+        val discovery = PostPairingDiscovery(
+            context = getApplication(),
+            pairedHost = host,
+            onFound = { endpoint ->
+                val state = _connectionState.value
+                val active = state is ConnectionState.Connecting ||
+                    state is ConnectionState.WaitingForAuthorization ||
+                    state is ConnectionState.Connected
+                if (generation == qrGeneration && !active) {
+                    postPairingDiscovery?.stop()
+                    postPairingDiscovery = null
+                    postPairingTimeoutJob?.cancel()
+                    postPairingTimeoutJob = null
+                    connectTcpInternal(endpoint.host, endpoint.port, endpoint.name)
+                }
+            },
+        )
+        postPairingDiscovery = discovery
+        discovery.start()
+        postPairingTimeoutJob = viewModelScope.launch {
+            delay(POST_PAIRING_CONNECT_TIMEOUT_MS)
+            if (generation == qrGeneration) {
+                postPairingDiscovery?.stop()
+                postPairingDiscovery = null
+            }
+            postPairingTimeoutJob = null
+        }
     }
 
     private fun onQrTargetFound(
@@ -364,6 +403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     port = endpoint.port,
                     message = message,
                 )
+                startPostPairingConnect(generation, endpoint.host)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1256,6 +1296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val ACTION_USB_PERMISSION = "com.gj.scrcpycontroller.USB_PERMISSION"
         private const val QR_PAIRING_TIMEOUT_MS = 120_000L
+        private const val POST_PAIRING_CONNECT_TIMEOUT_MS = 10_000L
     }
 }
 
