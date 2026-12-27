@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -121,6 +122,49 @@ class AdbConnection(
                     throw AdbException("Push to $remotePath failed: $message")
                 }
                 else -> throw AdbException("Unexpected sync response: $id")
+            }
+        } finally {
+            stream.close()
+        }
+    }
+
+    /**
+     * Streams [input] to [remotePath] with the ADB sync SEND v1 protocol.
+     * Data is sent in chunks as it is read; returns total bytes written.
+     */
+    suspend fun pushStream(
+        remotePath: String,
+        input: InputStream,
+        mode: Int = AdbSync.REGULAR_FILE_MODE_0644,
+        mtime: Int = 0,
+        onProgress: (Long) -> Unit = {},
+    ): Long {
+        if (remotePath.isBlank()) throw AdbException("Enter a destination path on the target.")
+        val stream = openStream("sync:")
+        try {
+            stream.write(AdbSync.encodeSendHeader(remotePath, mode))
+            val buffer = ByteArray(AdbSync.SYNC_DATA_MAX)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                stream.write(AdbSync.encodeDataChunk(buffer, 0, read))
+                total += read
+                onProgress(total)
+            }
+            stream.write(AdbSync.encodeDone(mtime))
+            val response = stream.readExact(8)
+            return when (val parsed = AdbSync.parseSendResponse(response)) {
+                AdbSync.SendResponse.Okay -> total
+                is AdbSync.SendResponse.Fail -> {
+                    val message = if (parsed.length > 0) {
+                        String(stream.readExact(parsed.length), Charsets.UTF_8)
+                    } else {
+                        "unknown error"
+                    }
+                    throw AdbException("Push to $remotePath failed: $message")
+                }
             }
         } finally {
             stream.close()

@@ -23,6 +23,62 @@ object AdbSync {
         data class Fail(val length: Int) : RecvHeader
     }
 
+    sealed interface SendResponse {
+        data object Okay : SendResponse
+        data class Fail(val length: Int) : SendResponse
+    }
+
+    /** Builds the SEND header for a streaming push: "SEND" + len + "path,mode". */
+    fun encodeSendHeader(
+        remotePath: String,
+        mode: Int = REGULAR_FILE_MODE_0644,
+    ): ByteArray {
+        val pathAndMode = "$remotePath,$mode".toByteArray(Charsets.UTF_8)
+        require(pathAndMode.size <= 1024) { "ADB sync path is too long: ${pathAndMode.size} bytes" }
+        val out = ByteArrayOutputStream()
+        out.write(ID_SEND_V1)
+        out.writeLeInt(pathAndMode.size)
+        out.write(pathAndMode)
+        return out.toByteArray()
+    }
+
+    /** Builds one streaming DATA chunk: "DATA" + length + bytes. */
+    fun encodeDataChunk(data: ByteArray, offset: Int = 0, count: Int = data.size - offset): ByteArray {
+        require(count in 1..SYNC_DATA_MAX) { "Invalid sync chunk size: $count" }
+        require(offset >= 0 && offset + count <= data.size) { "Chunk out of bounds" }
+        val out = ByteArrayOutputStream(count + 8)
+        out.write(ID_DATA)
+        out.writeLeInt(count)
+        out.write(data, offset, count)
+        return out.toByteArray()
+    }
+
+    /** Builds the DONE packet that ends a SEND stream. */
+    fun encodeDone(mtime: Int = 0): ByteArray {
+        val out = ByteArrayOutputStream(8)
+        out.write(ID_DONE)
+        out.writeLeInt(mtime)
+        return out.toByteArray()
+    }
+
+    /** Parses the 8-byte response header after a SEND stream. */
+    fun parseSendResponse(header: ByteArray): SendResponse {
+        require(header.size == 8) { "Sync response header must be 8 bytes" }
+        val id = String(header, 0, 4, Charsets.US_ASCII)
+        val length = (header[4].toInt() and 0xFF) or
+            ((header[5].toInt() and 0xFF) shl 8) or
+            ((header[6].toInt() and 0xFF) shl 16) or
+            ((header[7].toInt() and 0xFF) shl 24)
+        return when (id) {
+            "OKAY" -> SendResponse.Okay
+            "FAIL" -> {
+                require(length in 0..1024 * 1024) { "Invalid sync FAIL length: $length" }
+                SendResponse.Fail(length)
+            }
+            else -> throw AdbException("Unexpected sync response: $id")
+        }
+    }
+
     /** Builds an ADB sync RECV request: "RECV" + little-endian path length + path. */
     fun encodeRecv(remotePath: String): ByteArray {
         val pathBytes = remotePath.toByteArray(Charsets.UTF_8)
@@ -68,26 +124,19 @@ object AdbSync {
         mtime: Int = 0,
         chunkSize: Int = SYNC_DATA_MAX,
     ): ByteArray {
-        val pathAndMode = "$remotePath,$mode".toByteArray(Charsets.UTF_8)
-        require(pathAndMode.size <= 1024) { "ADB sync path is too long: ${pathAndMode.size} bytes" }
         require(chunkSize in 1..SYNC_DATA_MAX) { "Invalid sync chunk size: $chunkSize" }
 
         val out = ByteArrayOutputStream()
-        out.write(ID_SEND_V1)
-        out.writeLeInt(pathAndMode.size)
-        out.write(pathAndMode)
+        out.write(encodeSendHeader(remotePath, mode))
 
         var offset = 0
         while (offset < data.size) {
             val count = minOf(chunkSize, data.size - offset)
-            out.write(ID_DATA)
-            out.writeLeInt(count)
-            out.write(data, offset, count)
+            out.write(encodeDataChunk(data, offset, count))
             offset += count
         }
 
-        out.write(ID_DONE)
-        out.writeLeInt(mtime)
+        out.write(encodeDone(mtime))
         return out.toByteArray()
     }
 

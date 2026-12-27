@@ -12,6 +12,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -23,6 +24,7 @@ import com.gj.scrcpy.adb.AdbException
 import com.gj.scrcpy.adb.AdbKey
 import com.gj.scrcpy.adb.AdbTransport
 import com.gj.scrcpy.adb.DeviceInfo
+import com.gj.scrcpy.adb.ShellQuote
 import com.gj.scrcpycontroller.input.InputMapper
 import com.gj.scrcpycontroller.net.AdbPairing
 import com.gj.scrcpycontroller.net.DeviceStore
@@ -69,6 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -834,6 +837,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+
+    private fun remoteFileName(uri: Uri, fallback: String): String {
+        val resolver = getApplication<Application>().contentResolver
+        val queried = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        val raw = queried?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment
+        val base = raw?.substringAfterLast('/')?.substringAfterLast('\\')
+        val safe = base?.replace(Regex("[^A-Za-z0-9._-]"), "_")?.trim('.')?.take(100)
+        return safe?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    /** Streams one file picked by the user into /sdcard/Download on the target. */
+    fun sendFileToTarget(uri: Uri) {
+        val conn = connection
+        if (conn == null || _connectionState.value !is ConnectionState.Connected) {
+            showNotice("Connect to the target before sending a file.")
+            return
+        }
+        val name = remoteFileName(uri, "file-${System.currentTimeMillis()}.bin")
+        val remotePath = "/sdcard/Download/$name"
+        showNotice("Sending $name ...")
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val input = resolver.openInputStream(uri)
+                        ?: throw AdbException("Could not open the selected file.")
+                    input.use { stream ->
+                        var lastNotice = 0L
+                        conn.pushStream(remotePath, stream) { bytes ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastNotice >= NOTICE_THROTTLE_MS) {
+                                lastNotice = now
+                                val mb = bytes / (1024.0 * 1024.0)
+                                _notice.value = String.format(Locale.US, "Sending %s: %.2f MB", name, mb)
+                            }
+                        }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { bytes -> _notice.value = "Sent $name to Download ($bytes bytes)" },
+                onFailure = { error -> _notice.value = "Send failed: ${errorMessage(error)}" },
+            )
+        }
+    }
+
+    /** Uploads an APK to /data/local/tmp and installs it with pm install -r. */
+    fun installApkOnTarget(uri: Uri) {
+        val conn = connection
+        if (conn == null || _connectionState.value !is ConnectionState.Connected) {
+            showNotice("Connect to the target before installing an APK.")
+            return
+        }
+        val name = remoteFileName(uri, "app.apk")
+        val remotePath = "/data/local/tmp/${name.removeSuffix(".apk")}-${System.currentTimeMillis()}.apk"
+        showNotice("Uploading $name ...")
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val input = resolver.openInputStream(uri)
+                        ?: throw AdbException("Could not open the selected APK.")
+                    input.use { stream ->
+                        var lastNotice = 0L
+                        conn.pushStream(remotePath, stream) { bytes ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastNotice >= NOTICE_THROTTLE_MS) {
+                                lastNotice = now
+                                val mb = bytes / (1024.0 * 1024.0)
+                                _notice.value = String.format(Locale.US, "Uploading %s: %.2f MB", name, mb)
+                            }
+                        }
+                    }
+                    _notice.value = "Installing $name ..."
+                    val output = try {
+                        conn.shell("pm install -r ${ShellQuote.quote(remotePath)}")
+                    } finally {
+                        runCatching { conn.shell("rm -f ${ShellQuote.quote(remotePath)}") }
+                    }
+                    val trimmed = output.trim()
+                    if (!trimmed.contains("Success")) {
+                        val detail = trimmed.lineSequence().lastOrNull { it.isNotBlank() } ?: "no output"
+                        throw AdbException("Install failed: $detail")
+                    }
+                    trimmed
+                }
+            }
+            result.fold(
+                onSuccess = { _notice.value = "Installed $name on target" },
+                onFailure = { error -> _notice.value = "Install failed: ${errorMessage(error)}" },
+            )
+        }
+    }
+
     fun onTouch(
         action: Int,
         pointerId: Long,
@@ -1501,6 +1607,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val QR_PAIRING_TIMEOUT_MS = 120_000L
         private const val POST_PAIRING_CONNECT_TIMEOUT_MS = 10_000L
         private const val RECONNECT_ATTEMPT_TIMEOUT_MS = 25_000L
+        private const val NOTICE_THROTTLE_MS = 250L
     }
 }
 

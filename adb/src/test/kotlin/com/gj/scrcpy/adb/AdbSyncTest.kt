@@ -14,6 +14,25 @@ class AdbSyncTest {
     }
 
     @Test
+    fun framesStreamingSend() {
+        val header = AdbSync.encodeSendHeader("/data/local/tmp/app.apk", AdbSync.REGULAR_FILE_MODE_0644)
+        val expectedHeader = "SEND".toByteArray() +
+            byteArrayOf(29, 0, 0, 0) +
+            "/data/local/tmp/app.apk,33188".toByteArray()
+        assertArrayEquals(expectedHeader, header)
+
+        val chunk = AdbSync.encodeDataChunk("hello".toByteArray())
+        assertArrayEquals("DATA".toByteArray() + byteArrayOf(5, 0, 0, 0) + "hello".toByteArray(), chunk)
+
+        val slice = AdbSync.encodeDataChunk("xxhelloyy".toByteArray(), 2, 5)
+        assertArrayEquals("DATA".toByteArray() + byteArrayOf(5, 0, 0, 0) + "hello".toByteArray(), slice)
+
+        assertArrayEquals("DONE".toByteArray() + ByteArray(4), AdbSync.encodeDone())
+        assertEquals(AdbSync.SendResponse.Okay, AdbSync.parseSendResponse("OKAY".toByteArray() + ByteArray(4)))
+        assertEquals(AdbSync.SendResponse.Fail(3), AdbSync.parseSendResponse("FAIL".toByteArray() + byteArrayOf(3, 0, 0, 0)))
+    }
+
+    @Test
     fun parsesRecvHeaders() {
         assertEquals(AdbSync.RecvHeader.Data(100), AdbSync.parseRecvHeader("DATA".toByteArray() + byteArrayOf(100, 0, 0, 0)))
         assertEquals(AdbSync.RecvHeader.Done, AdbSync.parseRecvHeader("DONE".toByteArray() + ByteArray(4)))

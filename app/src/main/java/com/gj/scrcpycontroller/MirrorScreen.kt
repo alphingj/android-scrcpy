@@ -80,6 +80,16 @@ fun MirrorScreen(viewModel: MainViewModel) {
             viewModel.pullFile(path, uri)
         }
     }
+    val sendFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.sendFileToTarget(uri)
+    }
+    val installApkLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.installApkOnTarget(uri)
+    }
     val context = LocalContext.current
     var pendingWirelessAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val localNetworkLauncher = rememberLauncherForActivityResult(
@@ -307,6 +317,20 @@ fun MirrorScreen(viewModel: MainViewModel) {
                                 onClick = {
                                     menuOpen = false
                                     dialog = "file"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Send file") },
+                                onClick = {
+                                    menuOpen = false
+                                    sendFileLauncher.launch(arrayOf("*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Install APK") },
+                                onClick = {
+                                    menuOpen = false
+                                    installApkLauncher.launch(arrayOf("*/*"))
                                 },
                             )
                             DropdownMenuItem(
