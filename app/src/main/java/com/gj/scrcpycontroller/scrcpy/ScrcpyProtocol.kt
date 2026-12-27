@@ -15,6 +15,7 @@ data class ScrcpyConfig(
 /** Wire protocol constants and parsing for the pinned scrcpy server v5.2. */
 object ScrcpyProtocol {
     const val SERVER_VERSION = "5.2"
+    const val SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
     const val SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
     const val SERVER_MAIN = "com.genymobile.scrcpy.Server"
     const val SOCKET_PREFIX = "scrcpy_"

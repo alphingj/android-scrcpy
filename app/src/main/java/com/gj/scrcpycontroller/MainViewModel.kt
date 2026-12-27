@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.SystemClock
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -37,6 +38,9 @@ import com.gj.scrcpycontroller.net.TcpTransport
 import com.gj.scrcpycontroller.net.WirelessCommands
 import com.gj.scrcpycontroller.scrcpy.AudioPlayer
 import com.gj.scrcpycontroller.scrcpy.ControlMessages
+import com.gj.scrcpycontroller.scrcpy.Diagnostics
+import com.gj.scrcpycontroller.scrcpy.DiagnosticsMath
+import com.gj.scrcpycontroller.scrcpy.ScrcpyProtocol
 import com.gj.scrcpycontroller.scrcpy.ScrcpyConfig
 import com.gj.scrcpycontroller.scrcpy.ScrcpySession
 import com.gj.scrcpycontroller.scrcpy.VideoDecoder
@@ -105,6 +109,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _qrPairing = MutableStateFlow<QrPairingState>(QrPairingState.Idle)
     val qrPairing: StateFlow<QrPairingState> = _qrPairing.asStateFlow()
 
+    private val _diagnosticsVisible = MutableStateFlow(false)
+    val diagnosticsVisible: StateFlow<Boolean> = _diagnosticsVisible.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow<Diagnostics?>(null)
+    val diagnostics: StateFlow<Diagnostics?> = _diagnostics.asStateFlow()
+
     private val sessionLock = Any()
     private val connectionGeneration = AtomicLong(0)
 
@@ -137,6 +147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentPort: Int? = null
     private var lastUsbTarget: LastUsbTarget? = null
     private var reconnectJob: Job? = null
+    private var diagnosticsJob: Job? = null
     private var mdnsDiscovery: MdnsDiscovery? = null
     private var discoveryJob: Job? = null
 
@@ -337,6 +348,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelQrPairing() {
         qrGeneration++
         stopQrPairingWork()
+        diagnosticsJob?.cancel()
+        diagnosticsJob = null
         _qrPairing.value = QrPairingState.Idle
     }
 
@@ -695,6 +708,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enqueueControl(ControlMessages.setDisplayPower(true))
         }
         _screenOff.value = newValue
+    }
+
+    fun toggleDiagnostics() {
+        val visible = !_diagnosticsVisible.value
+        _diagnosticsVisible.value = visible
+        diagnosticsJob?.cancel()
+        diagnosticsJob = null
+        if (!visible) {
+            _diagnostics.value = null
+            return
+        }
+        diagnosticsJob = viewModelScope.launch {
+            var lastSession: ScrcpySession? = null
+            var lastBytes = 0L
+            var lastFrames = 0L
+            var lastAt = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(1_000)
+                val active = session
+                val state = _connectionState.value
+                val mirror = _mirrorState.value
+                if (active == null || state !is ConnectionState.Connected || mirror !is MirrorState.Streaming) {
+                    _diagnostics.value = null
+                    lastSession = null
+                    continue
+                }
+                if (active !== lastSession) {
+                    lastSession = active
+                    val stats = active.videoStats()
+                    lastBytes = stats.bytes
+                    lastFrames = stats.frames
+                    lastAt = SystemClock.elapsedRealtime()
+                    continue
+                }
+                val stats = active.videoStats()
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = now - lastAt
+                val fps = DiagnosticsMath.fps(stats.frames - lastFrames, elapsed)
+                val mbps = DiagnosticsMath.bitrateMbps(stats.bytes - lastBytes, elapsed)
+                lastBytes = stats.bytes
+                lastFrames = stats.frames
+                lastAt = now
+                val activeDecoder = decoder
+                _diagnostics.value = Diagnostics(
+                    width = mirror.width,
+                    height = mirror.height,
+                    fps = fps,
+                    bitrateMbps = mbps,
+                    decoder = activeDecoder?.codecName,
+                    queueDepth = activeDecoder?.queueDepth ?: 0,
+                    transport = state.transportLabel,
+                    serverSha256 = ScrcpyProtocol.SERVER_SHA256,
+                )
+            }
+        }
     }
 
     /** Pulls one file from the target into the document URI selected by the user. */
@@ -1300,6 +1368,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mdnsDiscovery = null
         qrGeneration++
         stopQrPairingWork()
+        diagnosticsJob?.cancel()
+        diagnosticsJob = null
         val stopJob: Job?
         val oldConnection: AdbConnection?
         val oldScope: CoroutineScope?

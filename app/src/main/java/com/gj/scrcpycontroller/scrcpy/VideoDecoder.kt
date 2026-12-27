@@ -51,6 +51,13 @@ class VideoDecoder(
     @Volatile
     private var acceptingPackets = true
 
+    @Volatile
+    private var currentCodecName: String? = null
+
+    val codecName: String? get() = currentCodecName
+
+    val queueDepth: Int get() = inputs.size
+
     fun setSurface(surface: Surface?) {
         if (closed) return
         // A new session starts by calling setSurface(), so re-enable packet intake.
@@ -126,6 +133,7 @@ class VideoDecoder(
         fun stopCodec() {
             val active = codec ?: return
             codec = null
+            currentCodecName = null
             runCatching { active.stop() }
             runCatching { active.release() }
         }
@@ -169,6 +177,7 @@ class VideoDecoder(
                 throw t
             }
             codec = decoder
+            currentCodecName = runCatching { decoder.name }.getOrNull()
         }
 
         fun requestReset() {

@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One scrcpy-server v5.2 session over an existing ADB connection.
@@ -57,6 +58,8 @@ class ScrcpySession(
     private val ended = AtomicBoolean(false)
     private val logLock = Any()
     private val serverLog = StringBuilder()
+    private val videoBytes = AtomicLong(0)
+    private val videoFrames = AtomicLong(0)
 
     @Volatile
     private var serverExitMessage: String? = null
@@ -169,6 +172,8 @@ class ScrcpySession(
             sendControl(chunk)
         }
     }
+
+    fun videoStats(): VideoStats = VideoStats(videoBytes.get(), videoFrames.get())
 
     suspend fun stop(restoreDisplay: Boolean = false) {
         if (!stopping.compareAndSet(false, true)) return
@@ -320,6 +325,8 @@ class ScrcpySession(
                     }
                     is ScrcpyProtocol.StreamHeader.Media -> {
                         val data = stream.readExact(header.size)
+                        videoBytes.addAndGet(header.size.toLong())
+                        if (!header.isConfig) videoFrames.incrementAndGet()
                         listener.onVideoPacket(data, header.ptsUs, header.isConfig, header.isKeyFrame)
                     }
                 }

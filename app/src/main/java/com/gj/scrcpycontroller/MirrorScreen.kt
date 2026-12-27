@@ -46,13 +46,16 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gj.scrcpycontroller.input.InputMapper
 import com.gj.scrcpycontroller.scrcpy.ControlMessages
+import java.util.Locale
 
 @Composable
 fun MirrorScreen(viewModel: MainViewModel) {
@@ -60,6 +63,8 @@ fun MirrorScreen(viewModel: MainViewModel) {
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val screenOff by viewModel.screenOff.collectAsStateWithLifecycle()
+    val diagnosticsVisible by viewModel.diagnosticsVisible.collectAsStateWithLifecycle()
+    val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val connected = connection as? MainViewModel.ConnectionState.Connected
     var dialog by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -208,6 +213,36 @@ fun MirrorScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
+
+                if (diagnosticsVisible && mirrorState is MainViewModel.MirrorState.Streaming) {
+                    diagnostics?.let { d ->
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp),
+                            shape = MaterialTheme.shapes.small,
+                            color = Color.Black.copy(alpha = 0.72f),
+                            contentColor = Color.White,
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                DiagnosticLine("Transport", d.transport)
+                                DiagnosticLine("Resolution", "${d.width}x${d.height}")
+                                DiagnosticLine("FPS", String.format(Locale.US, "%.1f", d.fps))
+                                DiagnosticLine(
+                                    "Bitrate",
+                                    String.format(Locale.US, "%.2f Mbps", d.bitrateMbps),
+                                )
+                                DiagnosticLine("Decoder", d.decoder ?: "unknown")
+                                DiagnosticLine("Decoder queue", d.queueDepth.toString())
+                                DiagnosticLine("Server SHA-256", d.serverSha256)
+                                DiagnosticLine("Latency", "not measured (PTS is target clock)")
+                            }
+                        }
+                    }
+                }
             }
 
             Surface(
@@ -272,6 +307,13 @@ fun MirrorScreen(viewModel: MainViewModel) {
                                 onClick = {
                                     menuOpen = false
                                     dialog = "file"
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (diagnosticsVisible) "Hide diagnostics" else "Diagnostics") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.toggleDiagnostics()
                                 },
                             )
                             DropdownMenuItem(
@@ -403,6 +445,17 @@ fun MirrorScreen(viewModel: MainViewModel) {
             },
         )
     }
+}
+
+@Composable
+private fun DiagnosticLine(label: String, value: String) {
+    Text(
+        "$label: $value",
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        color = Color.White,
+    )
 }
 
 @Composable
