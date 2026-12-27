@@ -14,10 +14,16 @@ touch and key events to the target.
 
 - USB OTG connection through Android USB Host API.
 - Wi-Fi connection with IP/port entry, saved targets, and LAN discovery.
-- Wireless debugging pairing with a 6-digit code or a QR code.
+- Wireless debugging pairing with a 6-digit code or a QR code, then automatic
+  connection to the paired target.
+- Automatic reconnect after a dropped Wi-Fi session or when the last USB target
+  is plugged in again.
 - Multi-touch mirroring with aspect-ratio and rotation mapping.
 - Back, Home, Recents, Power, volume, rotate, screen-off, text input, file
-  backup, and Wi-Fi switch controls.
+  backup, send file, APK install, and Wi-Fi switch controls.
+- Two-way clipboard sync with the target.
+- Diagnostics overlay: transport, resolution, FPS, bitrate, decoder, queue
+  depth, and the pinned server checksum.
 - Adjustable video settings: max size (default 1280 px), bitrate (default
   4 Mbps), and audio on Android 11+ targets.
 - Light and dark Material 3 theme.
